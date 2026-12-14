@@ -2,18 +2,22 @@
 FROM registry.redhat.io/ubi9/go-toolset:9.9-1796287627@sha256:831fdebca4c476fd1346372cb956d3080f9b6f438100c49f88088791dd3f5b92 AS agent-builder
 ARG TARGETOS
 ARG TARGETARCH
+# Use the certified native Go FIPS 140 module; fips140=auto (Red Hat Go toolset)
+# enables FIPS mode only on FIPS-enabled hosts.
+ENV GOFIPS140=v1.0.0
 
 WORKDIR /workspace
 
-COPY go.mod go.sum ./
+COPY --chown=1001:0 go.mod go.sum ./
 RUN go mod download
 
 COPY cmd/validation-agent/ cmd/validation-agent/
 COPY internal/ internal/
 COPY api/ api/
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -a -o validation-agent cmd/validation-agent/main.go
+RUN go mod edit -godebug=fips140=auto && \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+    go build -a -tags no_openssl -o validation-agent cmd/validation-agent/main.go
 
 # Use minimal base image to package the validation-agent binary
 FROM registry.access.redhat.com/ubi9-minimal@sha256:d529488be6796da23a6957df54c1ba7319372de0b1e35f941626998ccdbcfa2b
