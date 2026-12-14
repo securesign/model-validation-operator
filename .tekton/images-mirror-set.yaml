@@ -1,0 +1,16 @@
+---
+apiVersion: operator.openshift.io/v1alpha1
+kind: ImageDigestMirrorSet
+metadata:
+  name: registries
+spec:
+  imageDigestMirrors:
+    - mirrors:
+        - quay.io/securesign/model-validation-operator-agent
+      source: registry.redhat.io/rhtas/model-validation-agent-rhel9
+    - mirrors:
+        - quay.io/securesign/model-validation-operator
+      source: registry.redhat.io/rhtas/model-validation-rhel9-operator
+    - mirrors:
+        - quay.io/securesign/model-validation-operator-bundle
+      source: registry.redhat.io/rhtas/model-validation-operator-bundle
