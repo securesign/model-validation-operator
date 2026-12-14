@@ -4,11 +4,30 @@ coverage:
       default:
         target: auto
         informational: true
+      unit:
+        # Keep the floor below the measured 41.4% unit coverage for these paths.
+        target: 40%
+        flags:
+          - unit
+        paths:
+          - api/
+          - cmd/
+          - internal/
+        informational: false
     patch:
       default:
         target: 70%
         threshold: 5%
         informational: true
+      unit:
+        target: 70%
+        flags:
+          - unit
+        paths:
+          - api/
+          - cmd/
+          - internal/
+        informational: false
 
 flag_management:
   default_rules:
