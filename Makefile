@@ -31,12 +31,16 @@ BUNDLE_METADATA_OPTS ?= $(BUNDLE_CHANNELS) $(BUNDLE_DEFAULT_CHANNEL)
 # ghcr.io/sigstore/model-validation-operator-bundle:$VERSION and ghcr.io/sigstore/model-validation-operator-catalog:$VERSION.
 IMAGE_TAG_BASE ?= ghcr.io/sigstore/model-validation-operator
 
+# Use separate default tags for the FIPS-only E2E images.
+E2E_FIPS_ONLY ?= 0
+E2E_IMAGE_TAG_SUFFIX := $(if $(filter 1,$(E2E_FIPS_ONLY)),-fips)
+
 # IMG defines the image:tag used for the operator.
-IMG ?= $(IMAGE_TAG_BASE):v$(VERSION)
+IMG ?= $(IMAGE_TAG_BASE):v$(VERSION)$(E2E_IMAGE_TAG_SUFFIX)
 
 # AGENT_IMG defines the image:tag used for the validation agent.
 # This is injected into the operator binary via ldflags at build time.
-AGENT_IMG ?= $(IMAGE_TAG_BASE)-agent:v$(VERSION)
+AGENT_IMG ?= $(IMAGE_TAG_BASE)-agent:v$(VERSION)$(E2E_IMAGE_TAG_SUFFIX)
 
 # LDFLAGS to inject the agent image into the operator binary
 LDFLAGS := -X github.com/sigstore/model-validation-operator/internal/constants.ModelValidationAgentImage=$(AGENT_IMG)
@@ -462,6 +466,12 @@ CERTMANAGER_VERSION ?= v1.18.2
 CERT_MANAGER_YAML ?= https://github.com/cert-manager/cert-manager/releases/download/$(CERTMANAGER_VERSION)/cert-manager.yaml
 KIND_CLUSTER ?= kind
 
+# The webhook does not propagate the manager's environment to the injected agent.
+define e2e-enable-fips
+$(if $(filter 1,$(E2E_FIPS_ONLY)),$(CONTAINER_TOOL) build -t $(1) --build-arg BASE_IMAGE=$(1) \
+	-f testdata/docker/fips-only.Dockerfile testdata/docker)
+endef
+
 # Build and sign test model
 .PHONY: e2e-generate-test-keys
 e2e-generate-test-keys:
@@ -521,10 +531,12 @@ e2e-uninstall-certmanager: ## Uninstall cert-manager
 .PHONY: e2e-build-image
 e2e-build-image:
 	$(CONTAINER_TOOL) build -t $(IMG) --build-arg AGENT_IMG=${AGENT_IMG} -f $(CONTAINER_FILE) .
+	$(call e2e-enable-fips,$(IMG))
 
 .PHONY: e2e-build-agent-image
 e2e-build-agent-image:
 	$(CONTAINER_TOOL) build -t $(AGENT_IMG) -f Dockerfile.agent .
+	$(call e2e-enable-fips,$(AGENT_IMG))
 
 .PHONY: e2e-load-images
 e2e-load-images: e2e-build-image e2e-build-agent-image e2e-build-test-model
@@ -566,12 +578,20 @@ e2e-setup-model-data: e2e-load-images e2e-setup-namespaces
 
 .PHONY: e2e-deploy-operator
 e2e-deploy-operator: e2e-setup-namespaces deploy
+ifeq ($(E2E_FIPS_ONLY),1)
+	# Recreate the manager even when a previous run used the same tag.
+	$(KUBECTL) rollout restart deployment -l control-plane=controller-manager -n $(E2E_OPERATOR_NAMESPACE)
+endif
 	@echo "E2E operator deployment complete"
 
 .PHONY: e2e-wait-operator
 e2e-wait-operator: ## Wait for operator pod to be ready
 	@echo "Waiting for controller pod to be ready..."
+ifeq ($(E2E_FIPS_ONLY),1)
+	$(KUBECTL) rollout status deployment -l control-plane=controller-manager -n $(E2E_OPERATOR_NAMESPACE) --timeout=120s
+else
 	$(KUBECTL) wait --for=condition=Ready pod -l control-plane=controller-manager -n $(E2E_OPERATOR_NAMESPACE) --timeout=120s
+endif
 
 # test environment setup and teardown - certmanager, operator and test model for testing
 
@@ -610,7 +630,12 @@ test-e2e-full: manifests generate fmt vet e2e-setup ## Run e2e tests with setup 
 .PHONY: test-e2e-ci
 test-e2e-ci: manifests generate fmt vet e2e-setup ## Run the e2e tests, with setup.  No teardown as the CI workflow will throw away kind
 	@echo "Running e2e tests with infrastructure setup for CI..."
-	go test ./test/e2e/ -v -ginkgo.v
+	E2E_FIPS_ONLY="$(E2E_FIPS_ONLY)" E2E_KIND_PROVIDER="$(or $(KIND_EXPERIMENTAL_PROVIDER),docker)" \
+		go test ./test/e2e/ -v -ginkgo.v
+
+.PHONY: test-e2e-fips
+test-e2e-fips: ## Run the Kind E2Es with GODEBUG=fips140=only in the operator and agent.
+	$(MAKE) test-e2e-ci E2E_FIPS_ONLY=1
 
 ##@ OLM E2E Test Infrastructure
 

@@ -139,6 +139,8 @@ var _ = Describe("ModelValidation Success/Failure Scenarios", Ordered, func() {
 				g.Expect(initStatus.State.Terminated.ExitCode).To(Equal(int32(0))) // Should succeed with exit code 0
 			}, 60*time.Second, 5*time.Second).Should(Succeed())
 
+			expectFIPSOnly(validationTestNamespace, podName, constants.ModelValidationInitContainerName)
+
 			By("verifying the init container logs show successful validation")
 			Eventually(func(g Gomega) {
 				cmd := exec.Command("kubectl", "logs", podName, "-n", validationTestNamespace, "-c",
