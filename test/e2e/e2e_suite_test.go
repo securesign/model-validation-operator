@@ -65,24 +65,23 @@ var _ = BeforeSuite(func() {
 
 	By("verifying controller is running")
 	Eventually(func() error {
+		const activePodNames = `{{range .items}}{{if not .metadata.deletionTimestamp}}` +
+			`{{println .metadata.name}}{{end}}{{end}}`
 		cmd := exec.Command("kubectl", "get", "pods", "-l", "control-plane=controller-manager",
-			"-n", operatorNamespace, "-o", "jsonpath={.items[0].metadata.name}")
+			"-n", operatorNamespace, "--field-selector=status.phase=Running", "-o", "go-template="+activePodNames)
 		output, err := utils.Run(cmd)
 		if err != nil {
 			return err
 		}
-		controllerPodName = output
-
-		// Verify the pod is ready
-		phase, err := utils.KubectlGet("pod", controllerPodName, operatorNamespace, "jsonpath={.status.phase}")
-		if err != nil {
-			return err
+		podNames := strings.Fields(output)
+		if len(podNames) == 0 {
+			return fmt.Errorf("no running controller pod in namespace %s", operatorNamespace)
 		}
-		if phase != "Running" {
-			return fmt.Errorf("controller pod is not running: %s", phase)
-		}
+		controllerPodName = podNames[0]
 		return nil
 	}, 1*time.Minute, 5*time.Second).Should(Succeed(), "Controller pod should be running")
+
+	expectFIPSOnly(operatorNamespace, controllerPodName, "manager")
 
 	By("setting up persistent metrics pod")
 	templateData := utils.CurlPodTemplateData{
