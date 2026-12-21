@@ -502,6 +502,26 @@ e2e-build-test-model: e2e-sign-test-model
 	@echo "Building test model image..."
 	cd testdata && $(CONTAINER_TOOL) build --no-cache -t $(E2E_TEST_MODEL) -f docker/test-model.Dockerfile .
 
+# The e2e suite mounts this small signed model from a ConfigMap so it does not depend on hostPath
+# data on the nodes. The private keys are thrown away; rerun this target to change the fixture.
+E2E_MODEL_FIXTURE ?= test/e2e/testdata/model-fixture
+.PHONY: e2e-generate-model-fixture
+e2e-generate-model-fixture: ## Regenerate keys and signature of the e2e model fixture
+	@KEYS_DIR=$$(mktemp -d) && trap 'rm -rf "$$KEYS_DIR"' EXIT && \
+	openssl ecparam -name prime256v1 -genkey -noout -out $$KEYS_DIR/valid.priv && \
+	openssl ec -in $$KEYS_DIR/valid.priv -pubout -out $(E2E_MODEL_FIXTURE)/keys/test_public_key.pub && \
+	openssl ecparam -name prime256v1 -genkey -noout -out $$KEYS_DIR/invalid.priv && \
+	openssl ec -in $$KEYS_DIR/invalid.priv -pubout -out $(E2E_MODEL_FIXTURE)/keys/test_invalid_public_key.pub && \
+	rm -f $(E2E_MODEL_FIXTURE)/model/model.sig && \
+	$(CONTAINER_TOOL) run --rm \
+		-v $(PWD)/$(E2E_MODEL_FIXTURE)/model:/model \
+		-v $$KEYS_DIR/valid.priv:/test_private_key.priv:ro \
+		--entrypoint="" \
+		$(MODEL_TRANSPARENCY_IMG) \
+		/usr/local/bin/model_signing sign key /model \
+		--private_key /test_private_key.priv \
+		--signature /model/model.sig
+
 # install and uninstall cert-manager for tests
 
 .PHONY: e2e-install-certmanager
