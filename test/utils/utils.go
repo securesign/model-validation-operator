@@ -56,13 +56,20 @@ type PodTemplateData struct {
 type VolumeMount struct {
 	Name      string
 	MountPath string
+	SubPath   string
 	ReadOnly  bool
 }
 
 // Volume represents a volume configuration
 type Volume struct {
-	Name     string
-	HostPath *HostPathVolume
+	Name      string
+	HostPath  *HostPathVolume
+	ConfigMap *ConfigMapVolume
+}
+
+// ConfigMapVolume represents a configmap volume configuration
+type ConfigMapVolume struct {
+	Name string
 }
 
 // HostPathVolume represents a host path volume configuration
@@ -323,6 +330,70 @@ func DefaultPodData(podName, namespace, modelName, testBatch string) PodTemplate
 	return data
 }
 
+const (
+	// ModelFixtureConfigMapName is the name of the ConfigMap holding the signed test model and keys
+	ModelFixtureConfigMapName = "e2e-model-fixture"
+
+	// ModelFixtureDir is the directory, relative to the project root, of the signed test model fixture
+	ModelFixtureDir = "test/e2e/testdata/model-fixture"
+
+	// modelFixtureVolumeName is the name of the ConfigMap volume that mounts the fixture files
+	modelFixtureVolumeName = "model-fixture"
+)
+
+var (
+	modelFixtureModelFiles = []string{"config.json", "weights.bin", "model.sig"}
+	modelFixtureKeyFiles   = []string{"test_public_key.pub", "test_invalid_public_key.pub"}
+)
+
+// FixturePodData creates a pod template that mounts the signed test model fixture from the
+// ModelFixtureConfigMapName ConfigMap. Each file is mounted with subPath so the model directory
+// contains regular files only, without the symlinks a ConfigMap volume normally creates.
+// Unlike DefaultPodData it does not rely on hostPath data prepared on each node.
+func FixturePodData(podName, namespace, modelName, testBatch string) PodTemplateData {
+	mounts := make([]VolumeMount, 0, len(modelFixtureModelFiles)+len(modelFixtureKeyFiles))
+	for _, f := range modelFixtureModelFiles {
+		mounts = append(mounts, VolumeMount{
+			Name:      modelFixtureVolumeName,
+			MountPath: "/data/" + f,
+			SubPath:   f,
+			ReadOnly:  true,
+		})
+	}
+	for _, f := range modelFixtureKeyFiles {
+		mounts = append(mounts, VolumeMount{
+			Name:      modelFixtureVolumeName,
+			MountPath: "/keys/" + f,
+			SubPath:   f,
+			ReadOnly:  true,
+		})
+	}
+
+	return PodTemplateData{
+		PodName:      podName,
+		Namespace:    namespace,
+		ModelName:    modelName,
+		TestBatch:    testBatch,
+		VolumeMounts: mounts,
+		Volumes: []Volume{{
+			Name:      modelFixtureVolumeName,
+			ConfigMap: &ConfigMapVolume{Name: ModelFixtureConfigMapName},
+		}},
+	}
+}
+
+// CreateModelFixtureConfigMap creates or updates the ModelFixtureConfigMapName ConfigMap in the given namespace
+func CreateModelFixtureConfigMap(namespace string) error {
+	cmd := exec.Command("kubectl", "create", "configmap", ModelFixtureConfigMapName, "-n", namespace,
+		"--from-file="+ModelFixtureDir+"/model", "--from-file="+ModelFixtureDir+"/keys",
+		"--dry-run=client", "-o", "yaml")
+	manifest, err := Run(cmd)
+	if err != nil {
+		return err
+	}
+	return KubectlApply([]byte(manifest), nil)
+}
+
 // GetMetricsOutput retrieves fresh metrics by executing curl in the persistent pod
 func GetMetricsOutput(namespace, podName string) string {
 	token, err := CreateServiceAccountToken(MetricsServiceAccountName, namespace)
@@ -330,17 +401,21 @@ func GetMetricsOutput(namespace, podName string) string {
 		return ""
 	}
 
-	curlCommand := fmt.Sprintf(
-		"curl -s -k -H 'Authorization: Bearer %s' https://%s.%s.svc.cluster.local:8443/metrics 2>/dev/null",
-		token, MetricsServiceName, namespace)
-	execCmd := exec.Command("kubectl", "exec", podName, "-n", namespace,
-		"--", "/bin/sh", "-c", curlCommand)
-
-	output, err := Run(execCmd)
+	output, err := Run(metricsCurlCommand(namespace, podName, token))
 	if err != nil {
 		return ""
 	}
 	return output
+}
+
+// metricsCurlCommand builds the kubectl exec command that scrapes the metrics endpoint. The token is
+// passed on stdin so it never appears in the command line, which Run logs and includes in errors.
+func metricsCurlCommand(namespace, podName, token string) *exec.Cmd {
+	url := fmt.Sprintf("https://%s.%s.svc.cluster.local:8443/metrics", MetricsServiceName, namespace)
+	cmd := exec.Command("kubectl", "exec", "-i", podName, "-n", namespace,
+		"--", "curl", "-s", "-k", "-H", "@-", url)
+	cmd.Stdin = strings.NewReader("Authorization: Bearer " + token + "\n")
+	return cmd
 }
 
 // KubectlPatch patches a Kubernetes resource
